@@ -1,4 +1,5 @@
 import os
+from functools import lru_cache
 
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
 
@@ -9,6 +10,7 @@ class ModelConfigurationError(ValueError):
     """Raised when required NVIDIA model configuration is unavailable."""
 
 
+@lru_cache(maxsize=1)
 def create_chat_model() -> ChatNVIDIA:
     configure_environment()
     api_key = os.getenv("NVIDIA_API_KEY", "").strip()
@@ -25,6 +27,26 @@ def create_chat_model() -> ChatNVIDIA:
         missing_names = ", ".join(missing)
         raise ModelConfigurationError(
             f"Missing required model configuration: {missing_names}."
+        )
+
+    try:
+        available_models = ChatNVIDIA.get_available_models()
+    except Exception as error:
+        raise ModelConfigurationError(
+            "Unable to verify NVIDIA model tool-calling support. Check the API key and connectivity."
+        ) from error
+
+    model_info = next(
+        (available for available in available_models if available.id == model_name),
+        None,
+    )
+    if model_info is None:
+        raise ModelConfigurationError(
+            "NVIDIA_MODEL is not present in the available NVIDIA chat model catalog."
+        )
+    if not model_info.supports_tools:
+        raise ModelConfigurationError(
+            "NVIDIA_MODEL does not advertise tool-calling support."
         )
 
     return ChatNVIDIA(

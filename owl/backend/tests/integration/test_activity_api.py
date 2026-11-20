@@ -97,6 +97,32 @@ class ActivityAnalysisApiTests(unittest.TestCase):
             ["A1", "A2", "A3", "A4"],
         )
         analyze_mock.assert_awaited_once()
+        self.assertNotIn("files", response.json())
+        self.assertNotIn("todos", response.json())
+
+    def test_analysis_verification_failure_returns_sanitized_502(self) -> None:
+        with patch(
+            "app.api.routes.activities.analyze_activities",
+            new=AsyncMock(side_effect=ValueError("workspace artifact mismatch")),
+        ):
+            response = self.client.post(
+                "/api/v1/activities/analyze", json=self.request_body
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("workspace artifact mismatch", response.text)
+
+    def test_subagent_validation_failure_returns_sanitized_502(self) -> None:
+        with patch(
+            "app.api.routes.activities.analyze_activities",
+            new=AsyncMock(side_effect=ValueError("unknown activity ID from specialist")),
+        ):
+            response = self.client.post(
+                "/api/v1/activities/analyze", json=self.request_body
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertNotIn("unknown activity ID", response.text)
 
     def test_analysis_route_is_documented(self) -> None:
         self.assertIn("/api/v1/activities/analyze", self.client.get("/openapi.json").json()["paths"])

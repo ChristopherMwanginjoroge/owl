@@ -1,8 +1,9 @@
 fastapi
 uvicorn[standard]
-langchain
-langchain-nvidia-ai-endpoints
-langgraph
-langsmith
-pydantic
+langchain>=1.5.2,<2
+langchain-nvidia-ai-endpoints==1.0.4
+langgraph>=1.2.24,<2
+langsmith>=0.15,<1
+pydantic>=2.7.4,<3
 python-dotenv
+deepagents==0.7.41

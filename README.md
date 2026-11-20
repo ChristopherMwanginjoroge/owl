@@ -1,6 +1,6 @@
 # Personal Signal Intelligence Agent
 
-Personal Signal Intelligence Agent is a Python backend for assessing daily activities against a user's stated goals. Milestone 1 implements a baseline Observer Agent; it does not persist data or learn from previous assessments.
+Personal Signal Intelligence Agent is a Python backend for assessing daily activities against a user's stated goals. The Observer is a Deep Agents supervisor with a simple path for small requests and two focused specialists for complex analyses. It does not persist activity history or learn user priorities across requests.
 
 ## Architecture
 
@@ -8,16 +8,16 @@ Personal Signal Intelligence Agent is a Python backend for assessing daily activ
 - Pydantic schemas in `owl/backend/app/schemas/` validate requests and agent reports.
 - `owl/backend/app/core/model.py` builds an NVIDIA-hosted chat model from environment configuration.
 - `owl/backend/app/tools/activity_tools.py` provides deterministic activity metrics to the agent.
-- `owl/backend/app/agents/observer.py` runs LangChain's `create_agent()` and returns a validated `IntelligenceReport`.
+- `owl/backend/app/agents/observer.py` builds a LangGraph runnable with Deep Agents' `create_deep_agent()`, native SkillsMiddleware, synchronous specialist subagents for complex requests, and a validated `IntelligenceReport` response.
 
 The observer compares activities to user goals and considers outcomes, duration, and context. Exploration, learning, and recreation are not treated as noise by default. Assessments must cite supplied activity details and acknowledge uncertainty rather than inventing information or making personal diagnoses.
 
 ## Installation
 
+From a fresh checkout, create the virtual environment once from `owl/` with `python3 -m venv env`. Then activate the existing environment and install the backend dependencies:
+
 ```bash
 cd owl
-
-python3 -m venv env
 source env/bin/activate
 
 cd backend
@@ -27,7 +27,7 @@ pip install -r requirements.txt
 
 ## Environment configuration
 
-Copy `owl/backend/.env.example` to `owl/backend/.env`. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` using values available to you. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
+Copy `owl/backend/.env.example` to `owl/backend/.env`. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` using values available to you. `NVIDIA_MODEL` must identify a model visible to the NVIDIA API key and advertise tool-calling support. At startup, the model factory checks NVIDIA's available-model catalog before constructing the chat model. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
 
 ## Run the API
 
@@ -82,11 +82,35 @@ curl -X POST http://127.0.0.1:8000/api/v1/activities/analyze \
 
 The response contains an overall summary, per-activity classifications (`HIGH_SIGNAL`, `LOW_SIGNAL`, `NOISE`, or `UNCERTAIN`), evidence, confidence, patterns, potential distractions, recommendations, and uncertainties. Missing NVIDIA configuration returns `503`; provider or invalid agent-output failures return a generic `502` without exposing internal details.
 
-## Agent, tools, and structured output
+## Deep Agents harness
 
-LangChain's `create_agent()` builds a tool-calling agent around `ChatNVIDIA` and the Observer system prompt. The prompt requires the agent to call `calculate_activity_metrics` before discussing counts or time distributions. That tool computes totals and grouped activity/time metrics deterministically, including safe handling for missing durations.
+Deep Agents is an agent harness built on LangChain's model/tool building blocks and executed by LangGraph. Compared with a basic LangChain agent, it assembles reusable middleware for context management and filesystem-backed working state around the tool-calling loop. We use `create_deep_agent()` as the application's construction API so those capabilities are explicit and inspectable; the application does not call LangChain's `create_agent()` directly.
 
-The agent is configured with `ToolStrategy(IntelligenceReport)`. LangChain requests the response using schema-backed structured output, validates it as the Pydantic report, and places it in the agent state under `structured_response`. The observer extracts and validates that field before returning it to FastAPI.
+The Observer receives a reusable `ChatNVIDIA` instance configured from `NVIDIA_API_KEY` and `NVIDIA_MODEL` with temperature `0`. Before construction, the model factory verifies that NVIDIA's model catalog lists the configured ID and marks it as supporting tools. The provider can still fail at request time, which the API reports as a sanitized `502`.
+
+The Observer passes the deterministic `calculate_activity_metrics` tool to `create_deep_agent()`. Deep Agents wraps the configured model, system prompt, response schema, backend, and middleware in a compiled LangGraph state graph. The request handler calls its async runnable interface (`ainvoke`), then validates `structured_response` as an `IntelligenceReport` and checks that every input activity has exactly one assessment.
+
+### Active capabilities and boundaries
+
+- `StateBackend` stores virtual filesystem data in the current graph state. No local-disk or shell backend is configured, so the agent cannot browse arbitrary host files.
+- `FilesystemMiddleware` is configured with an allowlist for `ls`, `read_file`, `write_file`, `edit_file`, `glob`, and `grep`. `execute` and `delete` are not exposed.
+- `TodoListMiddleware` adds `write_todos` for explicit, state-backed task planning. In current Deep Agents versions, planning is opt-in, so this middleware is added explicitly.
+- Deep Agents' context summarization, dangling-tool-call repair, unsupported-content handling, and model-refusal handling remain active. Prompt-caching middleware is registered by the SDK but is a no-op for the NVIDIA model unless a compatible provider profile is selected.
+- The SDK's general-purpose subagent is disabled. Complex requests expose only `activity_reviewer` and `pattern_analyst` through the native synchronous `task` tool; simple requests expose no delegation tool.
+- Three version-controlled skills provide goal alignment, evidence-based assessment, and cross-activity pattern analysis. Deep Agents discovers only each role's skill metadata at startup and loads a full `SKILL.md` into context only when that agent reads it. Skill files are seeded into each request's StateBackend state and cannot be written by the agent.
+- Persistent memory, human approval interrupts, local filesystem access, and code/shell execution are not enabled.
+
+The `IntelligenceReport` Pydantic class is passed via Deep Agents' `response_format` parameter. The harness validates structured output and puts it in `structured_response`; the application validates it again and enforces activity-ID coverage before returning the API response.
+
+For the M2 walkthrough of native todo planning, StateBackend lifetime, filesystem tool execution, and the synthetic graph test, see [docs/M2_PLANNING_AND_FILESYSTEM.md](docs/M2_PLANNING_AND_FILESYSTEM.md).
+
+For M3 supervisor orchestration, typed specialist outputs, task-result validation, and simple-versus-complex execution, see [docs/M3_SUBAGENTS_AND_DELEGATION.md](docs/M3_SUBAGENTS_AND_DELEGATION.md).
+
+For M4 native SkillsMiddleware, per-run StateBackend seeding, role-specific skill scopes, progressive disclosure, tests, and limitations, see [docs/M4_AGENT_SKILLS.md](docs/M4_AGENT_SKILLS.md).
+
+### Observer behavior
+
+The system prompt assesses activities against stated goals, weighs reported outcomes, duration, and context, and distinguishes direct work from learning or exploration. Leisure is not automatically noise. Assessments must use supplied evidence, acknowledge missing context, and avoid diagnoses or changing the user's priorities. The metrics tool supplies deterministic totals, activity counts, category counts, and time distribution; it safely handles absent durations.
 
 ## Tests
 
