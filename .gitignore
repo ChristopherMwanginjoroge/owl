@@ -6,3 +6,6 @@ __pycache__/
 .coverage
 htmlcov/
 .DS_Store
+owl/backend/data/*.sqlite3
+owl/backend/data/*.sqlite3-shm
+owl/backend/data/*.sqlite3-wal

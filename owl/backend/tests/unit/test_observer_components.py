@@ -8,13 +8,15 @@ from unittest.mock import AsyncMock, patch
 
 from deepagents import GeneralPurposeSubagentProfile, HarnessProfile
 from deepagents import FilesystemPermission
-from deepagents.backends import StateBackend
+from deepagents.backends import CompositeBackend, StateBackend, StoreBackend
 from deepagents.middleware import FilesystemMiddleware
+from deepagents.middleware.memory import MemoryMiddleware
 from deepagents.middleware.skills import _parse_skill_metadata
 from langchain.agents.middleware import TodoListMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.store.memory import InMemoryStore
 
 from app.agents.observer import (
     _validate_synthesis_against_specialists,
@@ -24,6 +26,13 @@ from app.agents.observer import (
     create_observer_agent,
 )
 from app.core.model import ModelConfigurationError, create_chat_model
+from app.core.memory_service import (
+    approve_candidate,
+    create_candidate,
+    list_memories,
+    list_pending_candidates,
+    memory_namespace,
+)
 from app.core.skills import (
     SKILL_LIBRARY_ROOT,
     SKILL_DIRECTORY_BY_ROLE,
@@ -32,12 +41,14 @@ from app.core.skills import (
     SkillLibraryError,
     load_project_skill_files,
 )
+from app.core.sqlite_store import SQLiteStore
 from app.schemas.intelligence import (
     ActivityAssessment,
     ActivityClassification,
     ActivityInput,
     IntelligenceReport,
 )
+from app.schemas.memory import MemoryCandidateCreate, MemoryCategory, MemorySource
 from app.schemas.subagents import (
     ActivityReviewerResult,
     PatternAnalystResult,
@@ -472,7 +483,7 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "app.agents.observer.create_chat_model", return_value=scripted_model
         ):
-            agent = create_observer_agent(complex_analysis=False)
+            agent = create_observer_agent(False, InMemoryStore(), "native-skills-test")
             result = await agent.ainvoke(
                 {
                     "messages": [
@@ -501,6 +512,176 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("# Evidence-Based Assessment", str(read_result.content))
         self.assertEqual(result["structured_response"], report)
 
+    async def test_native_memory_loads_only_approved_data_after_store_reopen(self) -> None:
+        report = IntelligenceReport(
+            overall_summary="The activity was assessed against the current goal.",
+            assessments=[
+                {
+                    "activity_id": "A1",
+                    "classification": "HIGH_SIGNAL",
+                    "reasoning": "The reported outcome supports the current goal.",
+                    "evidence": ["Built a prototype"],
+                    "confidence": 0.8,
+                }
+            ],
+            important_patterns=[],
+            potential_distractions=[],
+            recommendations=[],
+            uncertainties=[],
+        )
+        scripted_model = ScriptedToolChatModel(
+            model="nvidia/nemotron-3-nano-30b-a3b",
+            scripted_replies=[
+                _tool_message("IntelligenceReport", report.model_dump(mode="json"), "report-1"),
+                _tool_message("IntelligenceReport", report.model_dump(mode="json"), "report-2"),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            database_path = Path(temporary_directory) / "memory.sqlite3"
+            user_id = "native-memory-test-user"
+            store = SQLiteStore(database_path)
+            candidate = create_candidate(
+                store,
+                user_id,
+                MemoryCandidateCreate(
+                    category=MemoryCategory.PREFERENCE,
+                    content="Focus reports on outcomes rather than hours.",
+                    source=MemorySource.AGENT_PROPOSAL,
+                ),
+            )
+            create_observer_agent.cache_clear()
+            with patch(
+                "app.agents.observer.create_chat_model", return_value=scripted_model
+            ):
+                first_agent = create_observer_agent(False, store, user_id)
+                await first_agent.ainvoke(
+                    {
+                        "messages": [{"role": "user", "content": "Assess activity A1."}],
+                        "files": load_project_skill_files(include_specialists=False),
+                    },
+                    config={"configurable": {"thread_id": "memory-pending-thread"}},
+                )
+            first_system = next(
+                message
+                for message in scripted_model.seen_messages[0]
+                if isinstance(message, SystemMessage)
+            )
+            self.assertNotIn("Focus reports on outcomes", str(first_system.content))
+            self.assertIn("approval workflow", str(first_system.content))
+            self.assertNotIn("To persist new knowledge, call", str(first_system.content))
+            self.assertEqual(store.search((*memory_namespace(user_id), "records"), limit=10), [])
+
+            approved = approve_candidate(store, user_id, candidate.id)
+            self.assertEqual(approved.source, MemorySource.USER_APPROVED_PROPOSAL)
+            store.close()
+
+            reopened_store = SQLiteStore(database_path)
+            create_observer_agent.cache_clear()
+            with patch(
+                "app.agents.observer.create_chat_model", return_value=scripted_model
+            ):
+                second_agent = create_observer_agent(False, reopened_store, user_id)
+                await second_agent.ainvoke(
+                    {
+                        "messages": [{"role": "user", "content": "Assess activity A1."}],
+                        "files": load_project_skill_files(include_specialists=False),
+                    },
+                    config={"configurable": {"thread_id": "memory-approved-thread"}},
+                )
+            second_system = next(
+                message
+                for message in scripted_model.seen_messages[1]
+                if isinstance(message, SystemMessage)
+            )
+            self.assertIn("Focus reports on outcomes rather than hours", str(second_system.content))
+            self.assertIn("user_approved_proposal", str(second_system.content))
+            self.assertEqual(scripted_model.scripted_replies, [])
+            reopened_store.close()
+            create_observer_agent.cache_clear()
+
+    async def test_observer_cannot_write_to_persistent_memory(self) -> None:
+        report = IntelligenceReport(
+            overall_summary="The activity was assessed using the supplied information.",
+            assessments=[
+                {
+                    "activity_id": "A1",
+                    "classification": "UNCERTAIN",
+                    "reasoning": "There is not enough activity context.",
+                    "evidence": ["Built a prototype"],
+                    "confidence": 0.4,
+                }
+            ],
+            important_patterns=[],
+            potential_distractions=[],
+            recommendations=[],
+            uncertainties=["The activity's relationship to the user's goals is unclear."],
+        )
+        scripted_model = ScriptedToolChatModel(
+            model="nvidia/nemotron-3-nano-30b-a3b",
+            scripted_replies=[
+                _tool_message(
+                    "propose_memory_candidate",
+                    {
+                        "category": "PREFERENCE",
+                        "content": "Unapproved autonomous memory update.",
+                        "confidence": 0.8,
+                    },
+                    "memory-candidate",
+                ),
+                _tool_message(
+                    "write_file",
+                    {
+                        "file_path": "/memories/AGENTS.md",
+                        "content": "Unapproved autonomous memory update.",
+                    },
+                    "unauthorized-memory-write",
+                ),
+                _tool_message("IntelligenceReport", report.model_dump(mode="json"), "report"),
+            ],
+        )
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            store = SQLiteStore(Path(temporary_directory) / "memory.sqlite3")
+            user_id = "memory-write-denial-user"
+            candidate = create_candidate(
+                store,
+                user_id,
+                MemoryCandidateCreate(
+                    category=MemoryCategory.PREFERENCE,
+                    content="Approved preference remains unchanged.",
+                ),
+            )
+            approve_candidate(store, user_id, candidate.id)
+            create_observer_agent.cache_clear()
+            with patch(
+                "app.agents.observer.create_chat_model", return_value=scripted_model
+            ):
+                agent = create_observer_agent(True, store, user_id)
+                result = await agent.ainvoke(
+                    {
+                        "messages": [{"role": "user", "content": "Assess activity A1."}],
+                        "files": load_project_skill_files(),
+                    },
+                    config={"configurable": {"thread_id": "memory-write-denial-thread"}},
+                )
+            write_result = next(
+                message
+                for message in result["messages"]
+                if isinstance(message, ToolMessage) and message.name == "write_file"
+            )
+            self.assertRegex(str(write_result.content).lower(), "permission.*denied|denied.*permission")
+            tool_results = [
+                (message.name, str(message.content))
+                for message in result["messages"]
+                if isinstance(message, ToolMessage)
+            ]
+            self.assertEqual(len(list_pending_candidates(store, user_id)), 1, tool_results)
+            self.assertEqual(len(list_memories(store, user_id)), 1)
+            stored_memory = store.get(memory_namespace(user_id), "/AGENTS.md")
+            self.assertIn("Approved preference remains unchanged.", stored_memory.value["content"])
+            self.assertNotIn("Unapproved autonomous memory update", stored_memory.value["content"])
+            store.close()
+            create_observer_agent.cache_clear()
+
     async def test_extracts_structured_report_from_agent_state(self) -> None:
         report = IntelligenceReport(
             overall_summary="One completed build activity.",
@@ -523,7 +704,12 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         activity = ActivityInput(id="A1", description="Implemented a LangChain tool")
 
         with patch("app.agents.observer.create_observer_agent", return_value=agent):
-            result = await analyze_activities([activity], ["Build useful AI products"])
+            result = await analyze_activities(
+                [activity],
+                ["Build useful AI products"],
+                memory_store=InMemoryStore(),
+                trusted_user_id="unit-test-user",
+            )
 
         self.assertEqual(result, report)
         agent.ainvoke.assert_awaited_once()
@@ -536,15 +722,19 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             patch("app.agents.observer.register_harness_profile") as profile_mock,
             patch("app.agents.observer.create_deep_agent") as create_deep_agent_mock,
         ):
-            create_observer_agent(complex_analysis=True)
+            create_observer_agent(True, InMemoryStore(), "unit-test-user")
 
         kwargs = create_deep_agent_mock.call_args.kwargs
         self.assertIs(kwargs["tools"][0], calculate_activity_metrics)
         self.assertIs(kwargs["response_format"], IntelligenceReport)
-        self.assertIsInstance(kwargs["backend"], StateBackend)
-        self.assertEqual(len(kwargs["middleware"]), 2)
+        self.assertIsInstance(kwargs["backend"], CompositeBackend)
+        self.assertIsInstance(kwargs["backend"].default, StateBackend)
+        self.assertIsInstance(kwargs["backend"].routes["/memories/"], StoreBackend)
+        self.assertEqual(len(kwargs["middleware"]), 3)
         self.assertIsInstance(kwargs["middleware"][0], TodoListMiddleware)
         self.assertIsInstance(kwargs["middleware"][1], FilesystemMiddleware)
+        self.assertIsInstance(kwargs["middleware"][2], MemoryMiddleware)
+        self.assertEqual(kwargs["memory"], ["/memories/AGENTS.md"])
         self.assertEqual(
             [subagent["name"] for subagent in kwargs["subagents"]],
             ["activity_reviewer", "pattern_analyst"],
@@ -561,6 +751,12 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             [tool.name for tool in kwargs["subagents"][1]["middleware"][0].tools],
             ["read_file"],
         )
+        self.assertTrue(
+            all(
+                isinstance(subagent["middleware"][1], MemoryMiddleware)
+                for subagent in kwargs["subagents"]
+            )
+        )
         self.assertEqual(kwargs["skills"], SKILL_SOURCES["supervisor"])
         self.assertEqual(
             kwargs["subagents"][0]["skills"], SKILL_SOURCES["activity_reviewer"]
@@ -572,7 +768,7 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             any(
                 isinstance(permission, FilesystemPermission)
                 and permission.operations == ["write"]
-                and permission.paths == ["/skills/**"]
+                and permission.paths == ["/skills/**", "/memories/**"]
                 and permission.mode == "deny"
                 for permission in kwargs["permissions"]
             )
@@ -597,7 +793,7 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             temperature=0,
         )
         with patch("app.agents.observer.create_chat_model", return_value=model):
-            agent = create_observer_agent(complex_analysis=True)
+            agent = create_observer_agent(True, InMemoryStore(), "unit-test-user")
 
         tool_node = agent.nodes["tools"].bound
         tool_names = set(tool_node.tools_by_name)
@@ -622,7 +818,7 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             temperature=0,
         )
         with patch("app.agents.observer.create_chat_model", return_value=model):
-            agent = create_observer_agent(complex_analysis=False)
+            agent = create_observer_agent(False, InMemoryStore(), "unit-test-user")
 
         tool_names = set(agent.nodes["tools"].bound.tools_by_name)
         self.assertIn("calculate_activity_metrics", tool_names)
@@ -640,12 +836,13 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
             patch("app.agents.observer.register_harness_profile"),
             patch("app.agents.observer.create_deep_agent") as create_deep_agent_mock,
         ):
-            create_observer_agent(complex_analysis=False)
+            create_observer_agent(False, InMemoryStore(), "unit-test-user")
 
         kwargs = create_deep_agent_mock.call_args.kwargs
         self.assertEqual(kwargs["subagents"], [])
-        self.assertEqual(len(kwargs["middleware"]), 1)
+        self.assertEqual(len(kwargs["middleware"]), 2)
         self.assertIsInstance(kwargs["middleware"][0], FilesystemMiddleware)
+        self.assertIsInstance(kwargs["middleware"][1], MemoryMiddleware)
         self.assertEqual(
             [tool.name for tool in kwargs["middleware"][0].tools],
             ["ls", "read_file", "glob", "grep"],
@@ -660,7 +857,11 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
 
         with patch("app.agents.observer.create_observer_agent", return_value=agent):
             with self.assertRaises(ValueError):
-                await analyze_activities([activity])
+                await analyze_activities(
+                    [activity],
+                    memory_store=InMemoryStore(),
+                    trusted_user_id="unit-test-user",
+                )
 
     async def test_trivial_request_skips_todos_delegation_and_artifacts(self) -> None:
         activity = ActivityInput(
@@ -694,10 +895,17 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         with patch(
             "app.agents.observer.create_observer_agent", return_value=agent
         ) as factory:
-            result = await analyze_activities([activity], ["Build products"])
+            result = await analyze_activities(
+                [activity],
+                ["Build products"],
+                memory_store=InMemoryStore(),
+                trusted_user_id="unit-test-user",
+            )
 
         self.assertEqual(result, report)
-        factory.assert_called_once_with(complex_analysis=False)
+        factory.assert_called_once()
+        self.assertIs(factory.call_args.args[0], False)
+        self.assertEqual(factory.call_args.args[2], "unit-test-user")
         input_state = agent.ainvoke.call_args.args[0]
         self.assertEqual(
             set(input_state["files"]),
@@ -843,8 +1051,8 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         ]
         second_activities = [
             ActivityInput(
-                id=f"B{index}",
                 description=f"Separate synthetic activity {index}",
+                id=f"B{index}",
                 duration_minutes=10 * index,
                 activity_type="research",
                 outcome=f"Separate synthetic outcome {index}",
@@ -862,12 +1070,27 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         )
 
         create_observer_agent.cache_clear()
+        test_store = InMemoryStore()
+        test_store.put(
+            memory_namespace("unit-test-user"),
+            "/AGENTS.md",
+            {
+                "content": "Approved reference: the user prioritizes outcome-focused evaluation.",
+                "encoding": "utf-8",
+            },
+        )
         with patch("app.agents.observer.create_chat_model", return_value=scripted_model):
             first_report, first_state = await _invoke_analysis(
-                first_activities, ["Build useful AI products"]
+                first_activities,
+                ["Build useful AI products"],
+                memory_store=test_store,
+                trusted_user_id="unit-test-user",
             )
             second_report, second_state = await _invoke_analysis(
-                second_activities, ["Explore new ML methods"]
+                second_activities,
+                ["Explore new ML methods"],
+                memory_store=test_store,
+                trusted_user_id="unit-test-user",
             )
         create_observer_agent.cache_clear()
 
@@ -889,9 +1112,11 @@ class ObserverAgentTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertIn("goal-alignment", reviewer_prompt)
         self.assertIn("evidence-based-assessment", reviewer_prompt)
+        self.assertIn("outcome-focused evaluation", reviewer_prompt)
         self.assertNotIn("pattern-analysis", reviewer_prompt)
         self.assertIn("evidence-based-assessment", analyst_prompt)
         self.assertIn("pattern-analysis", analyst_prompt)
+        self.assertIn("outcome-focused evaluation", analyst_prompt)
         self.assertNotIn("goal-alignment", analyst_prompt)
         self.assertEqual(first_state["todos"][-1]["status"], "completed")
         self.assertTrue(all(todo["status"] == "completed" for todo in second_state["todos"]))

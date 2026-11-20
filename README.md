@@ -1,12 +1,14 @@
 # Personal Signal Intelligence Agent
 
-Personal Signal Intelligence Agent is a Python backend for assessing daily activities against a user's stated goals. The Observer is a Deep Agents supervisor with a simple path for small requests and two focused specialists for complex analyses. It does not persist activity history or learn user priorities across requests.
+Personal Signal Intelligence Agent is a Python backend for assessing daily activities against a user's stated goals. The Observer is a Deep Agents supervisor with a simple path for small requests and two focused specialists for complex analyses. It never persists activity history; only explicitly approved, user-controlled personal context is retained across requests.
 
 ## Architecture
 
 - FastAPI exposes the HTTP API in `owl/backend/app/api/routes/`.
 - Pydantic schemas in `owl/backend/app/schemas/` validate requests and agent reports.
 - `owl/backend/app/core/model.py` builds an NVIDIA-hosted chat model from environment configuration.
+- `owl/backend/app/core/sqlite_store.py` implements LangGraph's `BaseStore` contract on a local SQLite database for approved long-term memory.
+- `owl/backend/app/core/memory_service.py` controls candidate approval, correction, retrieval, and deletion.
 - `owl/backend/app/tools/activity_tools.py` provides deterministic activity metrics to the agent.
 - `owl/backend/app/agents/observer.py` builds a LangGraph runnable with Deep Agents' `create_deep_agent()`, native SkillsMiddleware, synchronous specialist subagents for complex requests, and a validated `IntelligenceReport` response.
 
@@ -28,6 +30,8 @@ pip install -r requirements.txt
 ## Environment configuration
 
 Copy `owl/backend/.env.example` to `owl/backend/.env`. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` using values available to you. `NVIDIA_MODEL` must identify a model visible to the NVIDIA API key and advertise tool-calling support. At startup, the model factory checks NVIDIA's available-model catalog before constructing the chat model. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
+
+For local development, review `PERSONAL_MEMORY_USER_ID=local-development-user` and optionally set `PERSONAL_MEMORY_DB_PATH`. The default SQLite file is created under `owl/backend/data/` on application startup and is ignored by Git. Without authentication, the API is single-user only and must not be exposed as a public multi-user service.
 
 ## Run the API
 
@@ -98,7 +102,8 @@ The Observer passes the deterministic `calculate_activity_metrics` tool to `crea
 - Deep Agents' context summarization, dangling-tool-call repair, unsupported-content handling, and model-refusal handling remain active. Prompt-caching middleware is registered by the SDK but is a no-op for the NVIDIA model unless a compatible provider profile is selected.
 - The SDK's general-purpose subagent is disabled. Complex requests expose only `activity_reviewer` and `pattern_analyst` through the native synchronous `task` tool; simple requests expose no delegation tool.
 - Three version-controlled skills provide goal alignment, evidence-based assessment, and cross-activity pattern analysis. Deep Agents discovers only each role's skill metadata at startup and loads a full `SKILL.md` into context only when that agent reads it. Skill files are seeded into each request's StateBackend state and cannot be written by the agent.
-- Persistent memory, human approval interrupts, local filesystem access, and code/shell execution are not enabled.
+- Native Deep Agents `MemoryMiddleware` loads only the user-scoped approved memory snapshot from a persistent SQLite LangGraph Store. A proposal tool can create pending candidates but cannot approve, correct, or delete them; application-managed API operations require explicit approval for persistence. The agent's filesystem rules deny writes to both `/skills/**` and `/memories/**`.
+- Human approval interrupts, local filesystem access, and code/shell execution are not enabled.
 
 The `IntelligenceReport` Pydantic class is passed via Deep Agents' `response_format` parameter. The harness validates structured output and puts it in `structured_response`; the application validates it again and enforces activity-ID coverage before returning the API response.
 
@@ -107,6 +112,8 @@ For the M2 walkthrough of native todo planning, StateBackend lifetime, filesyste
 For M3 supervisor orchestration, typed specialist outputs, task-result validation, and simple-versus-complex execution, see [docs/M3_SUBAGENTS_AND_DELEGATION.md](docs/M3_SUBAGENTS_AND_DELEGATION.md).
 
 For M4 native SkillsMiddleware, per-run StateBackend seeding, role-specific skill scopes, progressive disclosure, tests, and limitations, see [docs/M4_AGENT_SKILLS.md](docs/M4_AGENT_SKILLS.md).
+
+For M5 persistent memory architecture, SQLite Store implementation, trusted single-user identity, approval workflow, memory APIs, deletion, and security limitations, see [docs/M5_PERSISTENT_MEMORY.md](docs/M5_PERSISTENT_MEMORY.md).
 
 ### Observer behavior
 
@@ -120,4 +127,4 @@ From `owl/backend/`, run the mocked unit and API tests without making live NVIDI
 python -m unittest discover -s tests -v
 ```
 
-SQLite, SQLAlchemy persistence, subagents, long-term memory, monitoring integrations, and self-modification are outside this milestone.
+The analysis endpoint does not store activities or reports. Persistent memory contains only bounded, explicitly approved context; it is not autonomous self-improvement. Multi-user authentication and public deployment remain outside this milestone.

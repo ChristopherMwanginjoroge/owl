@@ -1,3 +1,5 @@
+import os
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -10,7 +12,18 @@ from app.schemas.intelligence import IntelligenceReport
 
 class ActivityAnalysisApiTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.environment = patch.dict(
+            os.environ,
+            {
+                "APP_ENV": "test",
+                "PERSONAL_MEMORY_USER_ID": "activity-api-test-user",
+                "PERSONAL_MEMORY_DB_PATH": f"{self.temporary_directory.name}/memory.sqlite3",
+            },
+        )
+        self.environment.start()
         self.client = TestClient(app)
+        self.client.__enter__()
         self.request_body = {
             "user_goals": ["Become a strong ML engineer", "Build useful AI products"],
             "activities": [
@@ -81,6 +94,11 @@ class ActivityAnalysisApiTests(unittest.TestCase):
             recommendations=[],
             uncertainties=[],
         )
+
+    def tearDown(self) -> None:
+        self.client.__exit__(None, None, None)
+        self.environment.stop()
+        self.temporary_directory.cleanup()
 
     def test_valid_request_returns_report(self) -> None:
         with patch(
