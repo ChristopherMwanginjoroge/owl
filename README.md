@@ -31,7 +31,7 @@ pip install -r requirements.txt
 
 Copy `owl/backend/.env.example` to `owl/backend/.env`. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` using values available to you. `NVIDIA_MODEL` must identify a model visible to the NVIDIA API key and advertise tool-calling support. At startup, the model factory checks NVIDIA's available-model catalog before constructing the chat model. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
 
-For local development, review `PERSONAL_MEMORY_USER_ID=local-development-user` and optionally set `PERSONAL_MEMORY_DB_PATH`. The default SQLite file is created under `owl/backend/data/` on application startup and is ignored by Git. Without authentication, the API is single-user only and must not be exposed as a public multi-user service.
+For local development, review `PERSONAL_MEMORY_USER_ID=local-development-user` and optionally set `PERSONAL_MEMORY_DB_PATH` and `AGENT_CHECKPOINT_DB_PATH`. The memory Store and graph checkpoint database are separate SQLite files created under `owl/backend/data/` on application startup and ignored by Git. Without authentication, the API is single-user only and must not be exposed as a public multi-user service.
 
 ## Run the API
 
@@ -84,7 +84,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/activities/analyze \
   }'
 ```
 
-The response contains an overall summary, per-activity classifications (`HIGH_SIGNAL`, `LOW_SIGNAL`, `NOISE`, or `UNCERTAIN`), evidence, confidence, patterns, potential distractions, recommendations, and uncertainties. Missing NVIDIA configuration returns `503`; provider or invalid agent-output failures return a generic `502` without exposing internal details.
+Completed analyses return the existing report with an overall summary, per-activity classifications (`HIGH_SIGNAL`, `LOW_SIGNAL`, `NOISE`, or `UNCERTAIN`), evidence, confidence, patterns, potential distractions, recommendations, and uncertainties. When the agent proposes a durable memory write, the endpoint returns `202` with an approval ID and proposal; inspect or resolve it at `/api/v1/approvals/{execution_id}` and `/api/v1/approvals/{execution_id}/resolve`. Missing NVIDIA configuration returns `503`; provider or invalid agent-output failures return a generic `502` without exposing internal details.
 
 ## Deep Agents harness
 
@@ -102,8 +102,8 @@ The Observer passes the deterministic `calculate_activity_metrics` tool to `crea
 - Deep Agents' context summarization, dangling-tool-call repair, unsupported-content handling, and model-refusal handling remain active. Prompt-caching middleware is registered by the SDK but is a no-op for the NVIDIA model unless a compatible provider profile is selected.
 - The SDK's general-purpose subagent is disabled. Complex requests expose only `activity_reviewer` and `pattern_analyst` through the native synchronous `task` tool; simple requests expose no delegation tool.
 - Three version-controlled skills provide goal alignment, evidence-based assessment, and cross-activity pattern analysis. Deep Agents discovers only each role's skill metadata at startup and loads a full `SKILL.md` into context only when that agent reads it. Skill files are seeded into each request's StateBackend state and cannot be written by the agent.
-- Native Deep Agents `MemoryMiddleware` loads only the user-scoped approved memory snapshot from a persistent SQLite LangGraph Store. A proposal tool can create pending candidates but cannot approve, correct, or delete them; application-managed API operations require explicit approval for persistence. The agent's filesystem rules deny writes to both `/skills/**` and `/memories/**`.
-- Human approval interrupts, local filesystem access, and code/shell execution are not enabled.
+- Native Deep Agents `MemoryMiddleware` loads only the user-scoped approved memory snapshot from a persistent SQLite LangGraph Store. The only agent memory mutation is `save_approved_memory`, which is intercepted by native per-call `HumanInTheLoopMiddleware`; it cannot execute before an explicit approve or schema-validated edit. Rejection never saves. M5 memory-management APIs remain separate, application-validated operations. Filesystem tools cannot write to `/skills/**` or `/memories/**`.
+- LangGraph interrupts use the official SQLite `AsyncSqliteSaver`, separate from the M5 memory Store. Pending approvals survive an application restart and resume on their original server-generated execution/thread ID. Approval ownership is checked against the trusted configured identity. Local filesystem access and code/shell execution are not enabled.
 
 The `IntelligenceReport` Pydantic class is passed via Deep Agents' `response_format` parameter. The harness validates structured output and puts it in `structured_response`; the application validates it again and enforces activity-ID coverage before returning the API response.
 
@@ -114,6 +114,8 @@ For M3 supervisor orchestration, typed specialist outputs, task-result validatio
 For M4 native SkillsMiddleware, per-run StateBackend seeding, role-specific skill scopes, progressive disclosure, tests, and limitations, see [docs/M4_AGENT_SKILLS.md](docs/M4_AGENT_SKILLS.md).
 
 For M5 persistent memory architecture, SQLite Store implementation, trusted single-user identity, approval workflow, memory APIs, deletion, and security limitations, see [docs/M5_PERSISTENT_MEMORY.md](docs/M5_PERSISTENT_MEMORY.md).
+
+For M6 middleware composition, tool policy, execution limits, audit records, native per-call human approval, durable SQLite checkpointing, and resume workflow, see [docs/M6_MIDDLEWARE_HITL_AND_SAFETY.md](docs/M6_MIDDLEWARE_HITL_AND_SAFETY.md).
 
 ### Observer behavior
 

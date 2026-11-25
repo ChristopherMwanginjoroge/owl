@@ -1,34 +1,47 @@
-from langchain_core.tools import BaseTool, tool
+from uuid import NAMESPACE_URL, uuid5
 
-from app.core.memory_service import create_candidate
+from langchain_core.tools import BaseTool, tool
+from langchain.tools import ToolRuntime
+
+from app.core.memory_service import save_approved_memory_from_agent
 from app.core.sqlite_store import SQLiteStore
 from app.schemas.memory import MemoryCandidateCreate, MemoryCategory, MemorySource
 
 
-def create_memory_candidate_tool(store: SQLiteStore, trusted_user_id: str) -> BaseTool:
-    """Create a tool that can propose pending memory but cannot approve or update it."""
+def create_approved_memory_tool(
+    store: SQLiteStore,
+    trusted_user_id: str,
+    execution_id: str,
+) -> BaseTool:
+    """Create the only agent memory-write tool; the graph gates it with native HITL."""
 
     @tool
-    def propose_memory_candidate(
+    def save_approved_memory(
         category: MemoryCategory,
         content: str,
         confidence: float = 0.8,
+        runtime: ToolRuntime = None,
     ) -> dict[str, str | bool]:
-        """Propose concise user context for approval; this does not save an approved memory."""
-        candidate = create_candidate(
+        """Save a user-approved personal context item after the approval interrupt."""
+        tool_call_id = runtime.tool_call_id if runtime is not None else None
+        if not tool_call_id:
+            raise ValueError("An approved memory write requires a graph tool-call ID.")
+        memory_id = uuid5(NAMESPACE_URL, f"{execution_id}:{tool_call_id}").hex
+        record = save_approved_memory_from_agent(
             store,
             trusted_user_id,
+            memory_id,
             MemoryCandidateCreate(
                 category=category,
                 content=content,
-                source=MemorySource.AGENT_PROPOSAL,
                 confidence=confidence,
+                source=MemorySource.AGENT_PROPOSAL,
             ),
         )
         return {
-            "candidate_id": candidate.id,
-            "status": "pending",
-            "requires_user_approval": True,
+            "memory_id": record.id,
+            "status": "approved_and_saved",
+            "approved": True,
         }
 
-    return propose_memory_candidate
+    return save_approved_memory

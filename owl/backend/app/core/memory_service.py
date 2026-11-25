@@ -214,6 +214,59 @@ def approve_candidate(store: SQLiteStore, user_id: str, memory_id: str) -> Memor
         return record
 
 
+def save_approved_memory_from_agent(
+    store: SQLiteStore,
+    user_id: str,
+    memory_id: str,
+    candidate: MemoryCandidateCreate,
+) -> MemoryRecord:
+    """Use the M5 candidate and approval path after the native HITL gate approves."""
+    memory_id = _validate_memory_id(memory_id)
+    if candidate.source != MemorySource.AGENT_PROPOSAL:
+        raise ValueError("Agent memory writes must retain agent proposal provenance.")
+    with _SERVICE_LOCK:
+        base = memory_namespace(user_id)
+        record_namespace = _record_namespace(base)
+        existing = store.get(record_namespace, memory_id)
+        if existing is not None:
+            record = MemoryRecord.model_validate({"id": existing.key, **existing.value})
+            if (
+                record.category != candidate.category
+                or record.content != candidate.content
+                or record.confidence != candidate.confidence
+            ):
+                raise ValueError("Approval tool call ID was already used for a different memory.")
+            return record
+        pending_namespace = _pending_namespace(base)
+        pending_item = store.get(pending_namespace, memory_id)
+        if pending_item is None:
+            now = datetime.now(timezone.utc)
+            pending = MemoryCandidate(
+                id=memory_id,
+                category=candidate.category,
+                content=candidate.content,
+                source=MemorySource.AGENT_PROPOSAL,
+                confidence=candidate.confidence,
+                created_at=now,
+            )
+            store.put(
+                pending_namespace,
+                memory_id,
+                pending.model_dump(mode="json", exclude={"id"}),
+            )
+        else:
+            pending = MemoryCandidate.model_validate(
+                {"id": pending_item.key, **pending_item.value}
+            )
+            if (
+                pending.category != candidate.category
+                or pending.content != candidate.content
+                or pending.confidence != candidate.confidence
+            ):
+                raise ValueError("Approval tool call ID was already used for a different candidate.")
+        return approve_candidate(store, user_id, memory_id)
+
+
 def reject_candidate(store: SQLiteStore, user_id: str, memory_id: str) -> None:
     memory_id = _validate_memory_id(memory_id)
     with _SERVICE_LOCK:

@@ -17,6 +17,7 @@ class MemoryApiTests(unittest.TestCase):
                 "APP_ENV": "test",
                 "PERSONAL_MEMORY_USER_ID": "memory-api-test-user",
                 "PERSONAL_MEMORY_DB_PATH": f"{self.temporary_directory.name}/memory.sqlite3",
+                "AGENT_CHECKPOINT_DB_PATH": f"{self.temporary_directory.name}/checkpoints.sqlite3",
             },
         )
         self.environment.start()

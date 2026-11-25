@@ -19,6 +19,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
                 "APP_ENV": "test",
                 "PERSONAL_MEMORY_USER_ID": "activity-api-test-user",
                 "PERSONAL_MEMORY_DB_PATH": f"{self.temporary_directory.name}/memory.sqlite3",
+                "AGENT_CHECKPOINT_DB_PATH": f"{self.temporary_directory.name}/checkpoints.sqlite3",
             },
         )
         self.environment.start()
@@ -102,7 +103,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
 
     def test_valid_request_returns_report(self) -> None:
         with patch(
-            "app.api.routes.activities.analyze_activities",
+            "app.api.routes.activities.start_analysis_execution",
             new=AsyncMock(return_value=self.report),
         ) as analyze_mock:
             response = self.client.post(
@@ -120,7 +121,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
 
     def test_analysis_verification_failure_returns_sanitized_502(self) -> None:
         with patch(
-            "app.api.routes.activities.analyze_activities",
+            "app.api.routes.activities.start_analysis_execution",
             new=AsyncMock(side_effect=ValueError("workspace artifact mismatch")),
         ):
             response = self.client.post(
@@ -132,7 +133,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
 
     def test_subagent_validation_failure_returns_sanitized_502(self) -> None:
         with patch(
-            "app.api.routes.activities.analyze_activities",
+            "app.api.routes.activities.start_analysis_execution",
             new=AsyncMock(side_effect=ValueError("unknown activity ID from specialist")),
         ):
             response = self.client.post(
@@ -165,7 +166,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
 
     def test_missing_model_configuration_returns_sanitized_503(self) -> None:
         with patch(
-            "app.api.routes.activities.analyze_activities",
+            "app.api.routes.activities.start_analysis_execution",
             new=AsyncMock(side_effect=ModelConfigurationError("NVIDIA_API_KEY is missing")),
         ):
             response = self.client.post(
@@ -177,7 +178,7 @@ class ActivityAnalysisApiTests(unittest.TestCase):
 
     def test_provider_failure_returns_sanitized_502(self) -> None:
         with patch(
-            "app.api.routes.activities.analyze_activities",
+            "app.api.routes.activities.start_analysis_execution",
             new=AsyncMock(side_effect=RuntimeError("private provider detail")),
         ):
             response = self.client.post(

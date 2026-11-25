@@ -3,7 +3,7 @@ import json
 import os
 import sqlite3
 import threading
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -74,6 +74,26 @@ class SQLiteStore(BaseStore):
 
     async def abatch(self, ops: Iterable[Op]) -> list[Result]:
         return await asyncio.to_thread(self.batch, list(ops))
+
+    def atomic_update(
+        self,
+        namespace: tuple[str, ...],
+        key: str,
+        update: Callable[[dict[str, Any] | None], dict[str, Any] | None],
+    ) -> dict[str, Any] | None:
+        """Atomically transform one JSON item under a SQLite write transaction."""
+        with self._lock:
+            connection = self._connection
+            connection.execute("BEGIN IMMEDIATE")
+            try:
+                current = self._get_item(namespace, key)
+                next_value = update(dict(current.value) if current is not None else None)
+                self._put_item(PutOp(namespace, key, next_value))
+                connection.execute("COMMIT")
+                return dict(next_value) if next_value is not None else None
+            except Exception:
+                connection.execute("ROLLBACK")
+                raise
 
     def _apply_op(self, op: Op) -> Result:
         if isinstance(op, GetOp):

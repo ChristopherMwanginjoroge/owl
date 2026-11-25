@@ -29,3 +29,10 @@ def get_memory_database_path() -> Path:
     if configured_path:
         return Path(configured_path).expanduser().resolve()
     return BACKEND_ROOT / "data" / "personal-signal-memory.sqlite3"
+
+
+def get_checkpoint_database_path() -> Path:
+    configured_path = os.getenv("AGENT_CHECKPOINT_DB_PATH")
+    if configured_path:
+        return Path(configured_path).expanduser().resolve()
+    return BACKEND_ROOT / "data" / "agent-checkpoints.sqlite3"
