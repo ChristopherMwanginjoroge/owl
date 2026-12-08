@@ -1,18 +1,22 @@
 from contextlib import asynccontextmanager
 from collections.abc import AsyncIterator
+import logging
 import os
 import aiosqlite
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import router
+from app.agents.observer import create_observer_agent
 from app.core.config import (
     configure_environment,
     get_checkpoint_database_path,
+    get_cors_allowed_origins,
+    get_log_level,
     get_memory_database_path,
     get_trusted_memory_user_id,
 )
-from app.agents.observer import create_observer_agent
 from app.core.sqlite_store import SQLiteStore
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
@@ -23,6 +27,10 @@ from app.schemas.intelligence import (
 )
 
 configure_environment()
+logging.basicConfig(
+    level=get_log_level(),
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 
 @asynccontextmanager
@@ -59,6 +67,14 @@ app = FastAPI(
     title="Personal Signal Intelligence API",
     version="0.1.0",
     lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_cors_allowed_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 app.include_router(router)

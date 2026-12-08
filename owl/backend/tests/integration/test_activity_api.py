@@ -189,6 +189,17 @@ class ActivityAnalysisApiTests(unittest.TestCase):
         self.assertNotIn("private provider detail", response.text)
         self.assertNotIn("Traceback", response.text)
 
+    def test_health_and_readiness_endpoints(self) -> None:
+        health = self.client.get("/health")
+        ready = self.client.get("/ready")
+
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.json(), {"status": "ok"})
+        self.assertEqual(ready.status_code, 200)
+        self.assertEqual(ready.json()["status"], "ready")
+        self.assertIn("memory_store", ready.json()["dependencies"])
+        self.assertIn("checkpointer", ready.json()["dependencies"])
+
 
 if __name__ == "__main__":
     unittest.main()

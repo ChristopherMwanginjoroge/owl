@@ -1,0 +1,46 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    user: "app"
+    environment:
+      APP_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      PERSONAL_MEMORY_USER_ID: ${PERSONAL_MEMORY_USER_ID}
+      PERSONAL_MEMORY_DB_PATH: /app/data/personal-signal-memory.sqlite3
+      AGENT_CHECKPOINT_DB_PATH: /app/data/agent-checkpoints.sqlite3
+      AGENT_ARTIFACT_DIR: /app/artifacts
+      NVIDIA_API_KEY: ${NVIDIA_API_KEY}
+      NVIDIA_MODEL: ${NVIDIA_MODEL}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      LANGSMITH_TRACING: ${LANGSMITH_TRACING:-false}
+      LANGSMITH_API_KEY: ${LANGSMITH_API_KEY:-}
+      LANGSMITH_PROJECT: ${LANGSMITH_PROJECT:-company-intelligence-agent}
+    ports:
+      - "127.0.0.1:${AGENT_API_PORT:-8000}:8000"
+    volumes:
+      - agent-data:/app/data
+      - agent-artifacts:/app/artifacts
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
+    mem_limit: 2g
+    cpus: 1.0
+    networks:
+      - agent-private
+
+networks:
+  agent-private:
+    name: company-intelligence-private
+
+volumes:
+  agent-data:
+  agent-artifacts:
