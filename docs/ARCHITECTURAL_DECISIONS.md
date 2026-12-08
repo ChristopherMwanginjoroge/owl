@@ -1,6 +1,6 @@
 # Architectural Decisions
 
-Status: proposed decisions; OS-side mechanisms remain unverified and require joint review. No code change is approved by this document.
+Status: proposed decisions; OS source is reviewed, while live deployment, service delegation and several operational mechanisms require joint review. No code change is approved by this document.
 
 ## ADR 1: Separate Services, One User Experience
 

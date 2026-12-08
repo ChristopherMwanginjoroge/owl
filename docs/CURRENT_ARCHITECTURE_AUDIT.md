@@ -1,6 +1,6 @@
 # Current Architecture Audit
 
-Status: agent repository inspection; OS repository unavailable. This is a description of current code, not certification for production.
+Status: agent repository inspected; Nairobytes OS repository is now available and source-reviewed separately. This is a description of current code, not certification for production.
 
 ## Inventory and Milestones
 

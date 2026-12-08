@@ -1,6 +1,6 @@
 # Company Intelligence Vision
 
-Status: discovery proposal, not implemented. Nairobytes OS was not available in the workspace for inspection.
+Status: discovery proposal, with Nairobytes OS source now available for review. No integration code or schema is implemented.
 
 ## Purpose
 

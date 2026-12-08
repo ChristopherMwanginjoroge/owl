@@ -1,6 +1,6 @@
 # Implementation Roadmap
 
-Status: proposed, not authorised implementation. Complete OS inspection and architectural review first. Each phase preserves current activity analysis and existing tests unless a separately approved compatibility migration is required.
+Status: proposed, not authorised implementation. OS source inspection is complete; live contract, identity, security and retention decisions still require joint review. Each phase preserves current activity analysis and existing tests unless a separately approved compatibility migration is required.
 
 ## Phase 1: Architecture and Integration Foundation
 
