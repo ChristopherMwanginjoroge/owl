@@ -29,6 +29,10 @@ def create_chat_model() -> ChatNVIDIA:
             f"Missing required model configuration: {missing_names}."
         )
 
+    structured_output_models = {
+        "nvidia/nemotron-3.5-bolt-e4b",
+    }
+
     try:
         available_models = ChatNVIDIA.get_available_models()
     except Exception as error:
@@ -41,10 +45,11 @@ def create_chat_model() -> ChatNVIDIA:
         None,
     )
     if model_info is None:
-        raise ModelConfigurationError(
-            "NVIDIA_MODEL is not present in the available NVIDIA chat model catalog."
-        )
-    if not model_info.supports_tools:
+        if model_name not in structured_output_models:
+            raise ModelConfigurationError(
+                "NVIDIA_MODEL is not present in the available NVIDIA chat model catalog."
+            )
+    elif not model_info.supports_tools and model_name not in structured_output_models:
         raise ModelConfigurationError(
             "NVIDIA_MODEL does not advertise tool-calling support."
         )
