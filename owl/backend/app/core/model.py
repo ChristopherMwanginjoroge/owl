@@ -2,17 +2,31 @@ import os
 from functools import lru_cache
 
 from langchain_nvidia_ai_endpoints import ChatNVIDIA
+from langchain_core.language_models.chat_models import BaseChatModel
 
 from app.core.config import configure_environment
 
 
 class ModelConfigurationError(ValueError):
-    """Raised when required NVIDIA model configuration is unavailable."""
+    """Raised when the selected model configuration is unavailable."""
 
 
 @lru_cache(maxsize=1)
-def create_chat_model() -> ChatNVIDIA:
+def create_chat_model() -> BaseChatModel:
     configure_environment()
+    provider = os.getenv("MODEL_PROVIDER", "nvidia").strip().lower()
+    if provider == "ollama":
+        model_name = os.getenv("OLLAMA_MODEL", "").strip()
+        if not model_name:
+            raise ModelConfigurationError("OLLAMA_MODEL must be configured.")
+        from langchain_ollama import ChatOllama
+
+        base_url = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip()
+        if not base_url:
+            raise ModelConfigurationError("OLLAMA_BASE_URL must not be empty.")
+        return ChatOllama(model=model_name, base_url=base_url, temperature=0, reasoning=False)
+    if provider != "nvidia":
+        raise ModelConfigurationError("MODEL_PROVIDER must be nvidia or ollama.")
     api_key = os.getenv("NVIDIA_API_KEY", "").strip()
     model_name = os.getenv("NVIDIA_MODEL", "").strip()
     missing = [

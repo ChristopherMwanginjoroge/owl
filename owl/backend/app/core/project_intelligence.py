@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from app.core.company_skills import load_company_skill_instructions
 from app.core.model import create_chat_model
 from app.schemas.project_intelligence import (
     ProjectEvidence,
@@ -50,9 +51,12 @@ async def build_project_intelligence_report(
 
     model = create_chat_model()
     structured_model = model.with_structured_output(ProjectIntelligenceReport)
+    skill_instructions = load_company_skill_instructions(
+        {source.source_type for source in request.sources}, request.question
+    )
     report = await structured_model.ainvoke(
         [
-            SystemMessage(content=SYSTEM_PROMPT),
+            SystemMessage(content=f"{SYSTEM_PROMPT}\n\n{skill_instructions}"),
             HumanMessage(content=snapshot),
         ]
     )
@@ -76,44 +80,10 @@ async def build_project_intelligence_report(
                     excerpt=evidence.excerpt,
                 )
             )
-        category_aliases = {
-            "project status": "progress",
-            "status": "progress",
-            "progress": "progress",
-            "risk": "risk",
-            "risks": "risk",
-            "blocker": "blocker",
-            "blockers": "blocker",
-            "dependency": "dependency",
-            "dependencies": "dependency",
-            "pattern": "pattern",
-            "issue tracking": "pattern",
-            "information gap": "information_gap",
-            "information gaps": "information_gap",
-            "information_gap": "information_gap",
-        }
-        category_key = finding.category.strip().lower()
-        normalized_category = category_aliases.get(category_key)
-        if normalized_category is None:
-            if "block" in category_key:
-                normalized_category = "blocker"
-            elif "risk" in category_key:
-                normalized_category = "risk"
-            elif "depend" in category_key:
-                normalized_category = "dependency"
-            elif "progress" in category_key or "status" in category_key or "deliver" in category_key:
-                normalized_category = "progress"
-            elif "gap" in category_key or "missing" in category_key:
-                normalized_category = "information_gap"
-            elif "issue" in category_key or "track" in category_key or "pattern" in category_key:
-                normalized_category = "pattern"
-            else:
-                normalized_category = "pattern"
+        if finding.category not in {"progress", "risk", "blocker", "dependency", "pattern", "information_gap"}:
+            raise ValueError("NVIDIA model returned an unsupported finding category.")
         validated_findings.append(
-            finding.model_copy(update={
-                "category": normalized_category,
-                "evidence": validated_evidence,
-            })
+            finding.model_copy(update={"evidence": validated_evidence})
         )
 
     coverage = sorted(

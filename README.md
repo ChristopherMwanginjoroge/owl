@@ -6,7 +6,7 @@ Personal Signal Intelligence Agent is a Python backend for assessing daily activ
 
 - FastAPI exposes the HTTP API in `owl/backend/app/api/routes/`.
 - Pydantic schemas in `owl/backend/app/schemas/` validate requests and agent reports.
-- `owl/backend/app/core/model.py` builds an NVIDIA-hosted chat model from environment configuration.
+- `owl/backend/app/core/model.py` builds an NVIDIA-hosted or local Ollama chat model from environment configuration.
 - `owl/backend/app/core/sqlite_store.py` implements LangGraph's `BaseStore` contract on a local SQLite database for approved long-term memory.
 - `owl/backend/app/core/memory_service.py` controls candidate approval, correction, retrieval, and deletion.
 - `owl/backend/app/tools/activity_tools.py` provides deterministic activity metrics to the agent.
@@ -29,7 +29,17 @@ pip install -r requirements.txt
 
 ## Environment configuration
 
-Copy `owl/backend/.env.example` to `owl/backend/.env`. Set `NVIDIA_API_KEY` and `NVIDIA_MODEL` using values available to you. `NVIDIA_MODEL` must identify a model visible to the NVIDIA API key and advertise tool-calling support. At startup, the model factory checks NVIDIA's available-model catalog before constructing the chat model. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
+Copy `owl/backend/.env.example` to `owl/backend/.env`. For NVIDIA, leave `MODEL_PROVIDER=nvidia` and set `NVIDIA_API_KEY` and `NVIDIA_MODEL`. The model must support tool calling; the factory checks NVIDIA's available-model catalog when first used. Credentials are not included in the repository. LangSmith tracing is optional; when enabled, configure its API key and project locally.
+
+For Ollama Desktop, start Ollama and choose a locally downloaded, tool-capable model:
+
+```dotenv
+MODEL_PROVIDER=ollama
+OLLAMA_MODEL=qwen3.5:4b
+OLLAMA_BASE_URL=http://127.0.0.1:11434
+```
+
+Restart the API after changing providers: the model and agent are cached. This setting selects one provider for the whole server; it does not route individual requests or automatically fall back to another provider. In Docker Desktop, set `OLLAMA_BASE_URL=http://host.docker.internal:11434` for the agent container (Compose uses this as its default when the variable is unset). `127.0.0.1` inside a container refers to that container, not the host. For other hosts, configure a reachable Ollama address and restrict access to trusted networks. Ollama must support both tool calling and structured outputs for the existing agents. Separate thinking output is disabled for Ollama requests. LangSmith tracing, if enabled, may still send traces externally even when model inference is local.
 
 For local development, review `PERSONAL_MEMORY_USER_ID=local-development-user` and optionally set `PERSONAL_MEMORY_DB_PATH` and `AGENT_CHECKPOINT_DB_PATH`. The memory Store and graph checkpoint database are separate SQLite files created under `owl/backend/data/` on application startup and ignored by Git. Without authentication, the API is single-user only and must not be exposed as a public multi-user service.
 

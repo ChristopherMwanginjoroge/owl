@@ -337,6 +337,39 @@ class ModelConfigurationTests(unittest.TestCase):
     def tearDown(self) -> None:
         create_chat_model.cache_clear()
 
+    def test_ollama_requires_a_model(self) -> None:
+        with (
+            patch("app.core.model.configure_environment"),
+            patch.dict(os.environ, {"MODEL_PROVIDER": "ollama"}, clear=True),
+        ):
+            with self.assertRaisesRegex(ModelConfigurationError, "OLLAMA_MODEL"):
+                create_chat_model()
+
+    def test_ollama_does_not_require_nvidia(self) -> None:
+        with (
+            patch("app.core.model.configure_environment"),
+            patch.dict(os.environ, {
+                "MODEL_PROVIDER": "ollama",
+                "OLLAMA_MODEL": "qwen3.5:4b",
+                "OLLAMA_BASE_URL": "http://127.0.0.1:11434",
+            }, clear=True),
+            patch("langchain_ollama.ChatOllama") as ollama,
+            patch("app.core.model.ChatNVIDIA.get_available_models") as catalog,
+        ):
+            self.assertIs(create_chat_model(), ollama.return_value)
+            ollama.assert_called_once_with(
+                model="qwen3.5:4b", base_url="http://127.0.0.1:11434", temperature=0, reasoning=False
+            )
+            catalog.assert_not_called()
+
+    def test_unknown_provider_is_rejected(self) -> None:
+        with (
+            patch("app.core.model.configure_environment"),
+            patch.dict(os.environ, {"MODEL_PROVIDER": "unknown"}, clear=True),
+        ):
+            with self.assertRaisesRegex(ModelConfigurationError, "MODEL_PROVIDER"):
+                create_chat_model()
+
     def test_missing_nvidia_credentials_raise_configuration_error(self) -> None:
         with (
             patch("app.core.model.configure_environment"),

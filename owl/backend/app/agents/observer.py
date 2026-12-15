@@ -17,6 +17,7 @@ from deepagents.middleware.memory import MemoryMiddleware
 from langchain.agents.middleware import HumanInTheLoopMiddleware, TodoListMiddleware
 from deepagents.middleware.subagents import SubAgent
 from langchain_core.messages import AIMessage, ToolMessage
+from langchain_ollama import ChatOllama
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
 from langgraph.types import Command
@@ -68,8 +69,9 @@ def create_observer_agent(
     execution_id: str,
 ) -> Any:
     model = create_chat_model()
+    provider = "ollama" if isinstance(model, ChatOllama) else "NVIDIA"
     register_harness_profile(
-        f"NVIDIA:{model.model}",
+        f"{provider}:{model.model}",
         HarnessProfile(
             general_purpose_subagent=GeneralPurposeSubagentProfile(enabled=False)
         ),

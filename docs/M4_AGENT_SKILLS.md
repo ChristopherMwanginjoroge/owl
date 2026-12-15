@@ -87,3 +87,15 @@ Progressive disclosure tells the model which procedures are available; it does n
 Role scopes limit discovery and prompt metadata. The shared StateBackend file mapping means an agent with `read_file` can technically request another role's virtual path if it guesses it; the paths are not an authorization boundary. Skills do not grant additional access, and filesystem writes to all skill paths are denied. A future milestone could add backend-level read restrictions if strict file isolation becomes a requirement.
 
 M5 can evaluate skill adherence against a reviewed dataset, measure when skills are selected, and consider backend-enforced read isolation or versioned skill revisions. Any persistent memory or user-specific skill adaptation would require a separate privacy and retention design. M4 stops here pending approval.
+
+## Company Intelligence Skills
+
+The company-analysis endpoint uses a separate set of validated skill files under `owl/backend/app/skills/`:
+
+- `project-delivery-assessment` for project, milestone, update, report, issue and task evidence.
+- `scheduled-expectation-checks` for explicit schedules, due periods and grace windows.
+- `finance-analysis` for authorised finance source records and comparable periods.
+- `workload-exceptions` for scoped overdue, blocked and stale work.
+- `company-reporting` for report scope, evidence, coverage and limitations.
+
+Unlike the personal activity observer, company analysis currently runs structured model inference directly rather than through Deep Agents SkillsMiddleware. `app/core/company_skills.py` validates the selected skill frontmatter and loads only guidance selected from the authorised source types and the question. These skills provide analysis guidance only; OS tool authorization and field filtering remain authoritative. A skill cannot grant access to sources absent from the OS-provided request.
